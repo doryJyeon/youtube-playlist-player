@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ko">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chiron+GoRound+TC:wght@200..900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <title>유튜브 플레이리스트 플레이어</title>
+</head>
+
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">♫</div>
+        <div>
+          <label for="playlistUrl">재생목록 URL:</label>
+          <input type="text" id="playlistUrl" name="playlistUrl"
+            placeholder="https://www.youtube.com/playlist?list=...">
+          <button type="button" onclick="changePlaylist()">변경</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel" aria-label="동영상 플레이어">
+        <div class="video-frame">
+          <div id="player"></div>
+        </div>
+        <div class="video-info">
+          <h2 id="currentTitle">재생목록을 불러오는 중입니다</h2>
+          <div class="meta" id="currentMeta">YouTube 플레이어</div>
+        </div>
+      </section>
+
+      <aside class="panel side" aria-label="재생 조작 및 재생 목록">
+        <div class="controls">
+          <button class="control-btn" id="prevBtn" type="button"><span class="arrow">◀</span></button>
+          <button class="control-btn primary" id="toggleBtn" type="button" aria-label="일시 정지">▶</button>
+          <button class="control-btn" id="nextBtn" type="button"><span class="arrow">▶</span></button>
+        </div>
+
+        <section>
+          <p class="top-note">YouTube 정책에 따라 첫 재생은 재생 버튼을 눌러야 할 수 있습니다.</p>
+          <div class="playlist-head">
+            <h3>☷ 재생 목록</h3><span class="count" id="countLabel">0개</span>
+          </div>
+          <div class="playlist" id="playlist" aria-label="재생 목록"></div>
+          <div class="status" id="status" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="skip-box">
+          <div class="skip-head">
+            <label for="skipSelect"><span aria-hidden="true">◷</span> 종료 시점 설정</label>
+            <select id="skipSelect" aria-label="영상 종료 전 건너뛸 시간">
+              <option value="0">건너뛰지 않음</option>
+              <option value="30" selected>30초 전</option>
+              <option value="60">1분 전</option>
+              <option value="90">1분 30초 전</option>
+              <option value="120">2분 전</option>
+              <option value="180">3분 전</option>
+              <option value="300">5분 전</option>
+            </select>
+          </div>
+          <p class="skip-note">설정한 시간만큼 영상 끝부분을 건너뛰고 다음 영상으로 넘어갑니다.</p>
+        </section>
+      </aside>
+    </main>
+  </div>
+  <script>
+    /*
+      재생목록 설정:
+      아래 PLAYLIST_URL에 유튜브 재생목록 주소를 그대로 붙여 넣으세요.
+      예: https://www.youtube.com/playlist?list=PLxxxxxxxxxxxx
+    */
+    const STORAGE_KEY = "playlistUrl";
+    const playlistUrl = document.querySelector("#playlistUrl");
+    const PLAYLIST_URL = localStorage.getItem(STORAGE_KEY) || "https://youtube.com/playlist?list=PLsmaUhkCwW3q5q46uc9So2b4D-pZqVZOV&si=iDmvXoqx4AXrXjS0";
+    playlistUrl.value = PLAYLIST_URL;
+
+    // 저장된 재생목록 URL 불러오기
+    const savedUrl = localStorage.getItem(STORAGE_KEY);
+
+    if (savedUrl) {
+      playlistUrl.value = savedUrl;
+    }
+
+    // 재생목록 변경
+    function changePlaylist() {
+      const url = playlistUrl.value.trim();
+
+      let playlistId;
+
+      try {
+        const parsedUrl = new URL(url);
+        playlistId = parsedUrl.searchParams.get("list");
+      } catch (error) {
+        alert("올바른 유튜브 재생목록 URL을 입력해주세요.");
+        return;
+      }
+
+      if (!playlistId) return alert("재생목록 ID를 찾을 수 없습니다.");
+      if (!player || !isReady) return alert("플레이어가 아직 준비되지 않았습니다.");
+
+      // 재생목록 변경
+      player.loadPlaylist({
+        listType: "playlist",
+        list: playlistId,
+        index: 0
+      });
+
+      // URL 저장
+      localStorage.setItem(STORAGE_KEY, url);
+
+      currentIndex = 0;
+    }
+
+    function getPlaylistId(url) {
+      try {
+        const parsed = new URL(url);
+        return parsed.searchParams.get("list");
+      } catch (error) {
+        return null;
+      }
+    }
+
+    const PLAYLIST_ID = getPlaylistId(PLAYLIST_URL);
+
+    let player;
+    let currentIndex = 0;
+    let pollTimer = null;
+    let lastAutoAdvanceIndex = -1;
+    let isReady = false;
+    let videoIds = [];
+    const PROGRESS_KEY = "playlistProgress";
+    const titleCache = {};
+    const $ = (id) => document.getElementById(id);
+
+    function renderPlaylist() {
+      const list = $("playlist");
+      list.innerHTML = "";
+      $("countLabel").textContent = `${videoIds.length}개`;
+      videoIds.forEach((videoId, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "track" + (index === currentIndex ? " active" : "");
+        button.setAttribute("aria-current", index === currentIndex ? "true" : "false");
+        button.innerHTML = `
+      <span class="track-icon">${index === currentIndex ? "▶" : String(index + 1).padStart(2, "0")}</span>
+      <img class="thumb" src="https://img.youtube.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg" alt="" loading="lazy">
+      <span class="track-copy"><span class="track-title"></span><span class="track-sub"></span></span>`;
+        button.querySelector(".track-title").textContent = titleCache[videoId] || `영상 ${index + 1}`;
+        button.querySelector(".track-sub").textContent = `YouTube · ${videoId}`;
+        button.addEventListener("click", () => {
+          if (!isReady) return;
+          player.playVideoAt(index);
+          currentIndex = index;
+          lastAutoAdvanceIndex = -1;
+          updateCurrentInfo();
+        });
+        list.appendChild(button);
+      });
+    }
+
+    function updateCurrentInfo() {
+      if (!player || !isReady) return;
+      const data = player.getVideoData ? player.getVideoData() : {};
+      const videoId = data.video_id || videoIds[currentIndex];
+      if (data.title && videoId) titleCache[videoId] = data.title;
+      if (typeof player.getPlaylistIndex === "function") {
+        const index = player.getPlaylistIndex();
+
+        if (Number.isInteger(index) && index >= 0) {
+          currentIndex = index;
+
+          localStorage.setItem(PROGRESS_KEY, JSON.stringify({
+            playlistId: PLAYLIST_ID,
+            index: currentIndex
+          }));
+        }
+      }
+      $("currentTitle").textContent = data.title || titleCache[videoId] || `영상 ${currentIndex + 1}`;
+      $("currentMeta").textContent = videoId ? `YouTube · ${videoId}` : "YouTube 재생목록";
+      renderPlaylist();
+    }
+
+    function nextVideo() {
+      if (!isReady || !videoIds.length) return;
+      lastAutoAdvanceIndex = -1;
+      player.nextVideo();
+    }
+    function previousVideo() {
+      if (!isReady || !videoIds.length) return;
+      lastAutoAdvanceIndex = -1;
+      player.previousVideo();
+    }
+    function togglePlayback() {
+      if (!player || !isReady) return;
+      const state = player.getPlayerState();
+      if (state === YT.PlayerState.PLAYING) {
+        player.pauseVideo();
+        $("toggleBtn").textContent = "▶";
+        $("toggleBtn").setAttribute("aria-label", "재생");
+      } else {
+        player.playVideo();
+        $("toggleBtn").textContent = "■";
+        $("toggleBtn").setAttribute("aria-label", "일시 정지");
+      }
+    }
+    function checkSkipEnd() {
+      if (!isReady || !player || player.getPlayerState() !== YT.PlayerState.PLAYING) return;
+      const skipSeconds = Number($("skipSelect").value);
+      if (skipSeconds <= 0) return;
+      const duration = player.getDuration();
+      const currentTime = player.getCurrentTime();
+      const index = typeof player.getPlaylistIndex === "function" ? player.getPlaylistIndex() : currentIndex;
+      if (duration > 0 && duration - currentTime <= skipSeconds && duration - currentTime >= 0.2) {
+        if (lastAutoAdvanceIndex !== index) {
+          lastAutoAdvanceIndex = index;
+          $("status").textContent = `종료 ${skipSeconds}초 전: 다음 영상으로 이동합니다.`;
+          player.nextVideo();
+        }
+      }
+    }
+    function onYouTubeIframeAPIReady() {
+      if (!PLAYLIST_ID) {
+        $("currentTitle").textContent = "재생목록 주소를 확인해 주세요";
+        $("status").textContent = "PLAYLIST_URL에 유튜브 재생목록 URL을 넣어 주세요. 주소에 list=재생목록ID가 있어야 합니다.";
+        return;
+      }
+      player = new YT.Player("player", {
+        playerVars: {
+          listType: "playlist",
+          list: PLAYLIST_ID,
+          autoplay: 0,
+          controls: 1,
+          rel: 0,
+          playsinline: 1,
+          modestbranding: 1
+        },
+        events: {
+          onReady: (event) => {
+            isReady = true;
+            const ids = event.target.getPlaylist();
+            videoIds = Array.isArray(ids) ? ids : [];
+            if (!videoIds.length) {
+              $("status").textContent = "재생목록을 불러오지 못했습니다. 공개 재생목록인지, URL이 올바른지 확인해 주세요.";
+            } else {
+              const savedProgress = JSON.parse(
+                localStorage.getItem(PROGRESS_KEY) || "null"
+              );
+
+              if (
+                savedProgress &&
+                savedProgress.playlistId === PLAYLIST_ID &&
+                Number.isInteger(savedProgress.index) &&
+                savedProgress.index >= 0 &&
+                savedProgress.index < videoIds.length
+              ) {
+                currentIndex = savedProgress.index;
+
+                event.target.playVideoAt(currentIndex);
+                event.target.pauseVideo();
+                event.target.seekTo(0, true);
+              } else {
+                currentIndex = Math.max(0, event.target.getPlaylistIndex());
+              }
+
+              updateCurrentInfo();
+              $("status").textContent = "재생목록을 불러왔습니다. 재생 버튼을 누르면 시작합니다.";
+            }
+            pollTimer = window.setInterval(checkSkipEnd, 500);
+
+            event.target.playVideo();
+          },
+          onStateChange: (event) => {
+            if (event.data === YT.PlayerState.PLAYING) {
+              $("toggleBtn").textContent = "■";
+              $("toggleBtn").setAttribute("aria-label", "일시 정지");
+              updateCurrentInfo();
+            } else if (event.data === YT.PlayerState.PAUSED || event.data === YT.PlayerState.ENDED) {
+              $("toggleBtn").textContent = "▶";
+              $("toggleBtn").setAttribute("aria-label", "재생");
+            }
+            if (event.data === YT.PlayerState.ENDED) {
+              // 플레이리스트 마지막 영상에서는 YouTube 플레이어가 종료 상태가 될 수 있습니다.
+              const index = player.getPlaylistIndex();
+              if (index >= 0 && index < videoIds.length - 1) player.nextVideo();
+            }
+          },
+          onError: () => {
+            $("status").textContent = "재생목록을 재생할 수 없습니다. 공개 상태인지, 영상의 외부 삽입이 허용되어 있는지 확인해 주세요.";
+          }
+        }
+      });
+    }
+    window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
+    $("prevBtn").addEventListener("click", previousVideo);
+    $("nextBtn").addEventListener("click", nextVideo);
+    $("toggleBtn").addEventListener("click", togglePlayback);
+    $("currentTitle").textContent = "재생목록을 불러오는 중입니다";
+    $("countLabel").textContent = "불러오는 중";
+    const apiScript = document.createElement("script");
+    apiScript.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(apiScript);
+  </script>
+</body>
+
+</html>
